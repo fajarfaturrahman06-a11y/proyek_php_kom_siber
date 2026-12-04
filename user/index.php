@@ -15,6 +15,11 @@ if (!isset($_SESSION["user_id"])) {
 
 }
 
+// Role user yang sedang login, diset di login/index.php dan totp/verify.php:
+// $_SESSION["role"] = $user["role"]; // 'admin' atau 'user'
+// Admin boleh semua aksi, user biasa hanya bisa lihat data.
+$is_admin = (($_SESSION["role"] ?? "") === "admin");
+
 
 // Membuat CSRF Token
 if (!isset($_SESSION["csrf_token"])) {
@@ -48,8 +53,44 @@ require_once "../config/database.php";
 $pesan = "";
 $error = "";
 
+// Cek status 2FA user yang sedang login, buat sembunyikan link Setup 2FA
+// kalau akun ini sudah aktif 2FA-nya.
+$totp_enabled = 0;
+$current_user_id = (int) $_SESSION["user_id"];
+$stmt_2fa = mysqli_prepare($conn, "SELECT totp_enabled FROM users WHERE id = ?");
+if ($stmt_2fa) {
+    mysqli_stmt_bind_param($stmt_2fa, "i", $current_user_id);
+    mysqli_stmt_execute($stmt_2fa);
+    $result_2fa = mysqli_stmt_get_result($stmt_2fa);
+    $row_2fa = mysqli_fetch_assoc($result_2fa);
+    if ($row_2fa) {
+        $totp_enabled = (int) $row_2fa["totp_enabled"];
+    }
+    mysqli_stmt_close($stmt_2fa);
+}
+
 // Mengambil ID edit dari URL
 $edit_id = isset($_GET["edit"]) ? (int) $_GET["edit"] : 0;
+
+// ====== BATASAN ROLE (server-side, yang paling penting) ======
+// Sembunyikan tombol saja TIDAK cukup, karena user biasa bisa saja
+// kirim POST langsung (misal pakai curl / edit HTML di browser).
+// Jadi di sini, sebelum CREATE / UPDATE / DELETE jalan, dicek dulu:
+// kalau bukan admin, aksinya dibatalkan dan $_POST["aksi"] dikosongkan,
+// supaya blok CREATE / UPDATE / DELETE di bawah tidak jalan.
+if (
+    $_SERVER["REQUEST_METHOD"] === "POST" &&
+    in_array($_POST["aksi"] ?? "", ["create", "update", "delete"], true) &&
+    !$is_admin
+) {
+    $error = "Hanya admin yang boleh menambah, mengubah, atau menghapus data.";
+    $_POST["aksi"] = "";
+}
+
+// User biasa juga tidak boleh buka form edit lewat ?edit=123
+if (!$is_admin) {
+    $edit_id = 0;
+}
 
 
 // ==================================================
@@ -424,10 +465,19 @@ if (!$result) {
         <strong>
         <?= htmlspecialchars($_SESSION["nama"], ENT_QUOTES, "UTF-8") ?>
         </strong>
+        (<?= htmlspecialchars($_SESSION["role"] ?? "user", ENT_QUOTES, "UTF-8") ?>)
     </p>
 
+    <?php if ($totp_enabled !== 1): ?>
     <a href="../totp/setup.php">Setup 2FA (Google Authenticator)</a> |
+    <?php else: ?>
+    <span>2FA Aktif</span> |
+    <?php endif; ?>
     <a href="../login/logout.php">Logout</a>
+
+    <?php if (!$is_admin): ?>
+        <p>Lo login sebagai user biasa. Lo hanya bisa lihat data, tidak bisa tambah, edit, atau hapus data.</p>
+    <?php endif; ?>
 
         <hr>
 
@@ -457,7 +507,7 @@ if (!$result) {
          6. FORM UPDATE
     ================================================== -->
 
-    <?php if ($edit_user): ?>
+    <?php if ($edit_user && $is_admin): ?>
 
         <h2>Form UPDATE</h2>
 
@@ -545,7 +595,7 @@ if (!$result) {
          7. FORM CREATE
     ================================================== -->
 
-<?php if (!$edit_user) { ?>
+<?php if (!$edit_user && $is_admin) { ?>
 
     <h2>Form CREATE</h2>
 
@@ -610,7 +660,9 @@ if (!$result) {
             <th>Role</th>
             <th>Created</th>
             <th>Updated</th>
+            <?php if ($is_admin): ?>
             <th>Aksi</th>
+            <?php endif; ?>
         </tr>
 
         <?php if (mysqli_num_rows($result) > 0): ?>
@@ -642,6 +694,7 @@ if (!$result) {
                         <?= htmlspecialchars($row["updated_at"] ?? "", ENT_QUOTES, "UTF-8") ?>
                     </td>
 
+                    <?php if ($is_admin): ?>
                     <td class="aksi">
 
                         <!-- TOMBOL EDIT -->
@@ -685,6 +738,7 @@ if (!$result) {
                         </form>
 
                     </td>
+                    <?php endif; ?>
                 </tr>
 
             <?php endwhile; ?>
@@ -692,7 +746,7 @@ if (!$result) {
         <?php else: ?>
 
             <tr>
-                <td colspan="7" style="text-align:center;">
+                <td colspan="<?= $is_admin ? 7 : 6 ?>" style="text-align:center;">
                     Belum ada data users.
                 </td>
             </tr>
